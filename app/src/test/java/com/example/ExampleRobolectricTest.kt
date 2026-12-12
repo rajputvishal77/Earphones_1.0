@@ -25,7 +25,7 @@ class ExampleRobolectricTest {
     @Test
     fun `default z2 boat 122 anc calibration matches exact 10-band curve and preamp`() {
         val settings = EqSettings()
-        assertEquals(-3.0f, settings.preAmpGainDb, 0.01f)
+        assertEquals(-4.5f, settings.preAmpGainDb, 0.01f)
         assertEquals(-1.0f, EqConstants.LIMITER_THRESHOLD_DB, 0.01f)
         assertEquals(
             listOf(-4.0f, -5.5f, -4.0f, -1.5f, 0.0f, 1.5f, 3.0f, 3.5f, 1.0f, 0.0f),

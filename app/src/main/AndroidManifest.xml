@@ -2,10 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- System-wide audio effects (DynamicsProcessing on session 0) -->
+    <!-- Per-session audio effects (DynamicsProcessing on individual media app sessions) -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Foreground service to keep DynamicsProcessing alive with screen off -->
+    <!-- Foreground service to keep per-app DynamicsProcessing sessions alive with screen off -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
@@ -45,6 +45,17 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Captures individual media app audio sessions (Spotify, YouTube, local players) without touching Session 0 -->
+        <receiver
+            android:name=".AudioSessionReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION" />
+                <action android:name="android.media.action.CLOSE_AUDIO_EFFECT_CONTROL_SESSION" />
+            </intent-filter>
+        </receiver>
 
         <!-- Quick Settings Tile for 1-tap toggle without opening the app -->
         <service

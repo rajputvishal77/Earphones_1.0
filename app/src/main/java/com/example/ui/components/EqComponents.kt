@@ -167,9 +167,18 @@ fun ConsoleHeaderStrip(
                 }
                 Text(
                     text = when (dspStatus) {
-                        is DspEngineStatus.Active -> "${dspStatus.engineName.uppercase(Locale.US)} • SESSION ${dspStatus.sessionId}"
+                        is DspEngineStatus.Active -> {
+                            val app = dspStatus.activeAppLabel?.uppercase(Locale.US)
+                            val countText = if (dspStatus.activeSessionCount == 1) {
+                                app ?: "1 SESSION"
+                            } else {
+                                "${app ?: "APP"} +${dspStatus.activeSessionCount - 1}"
+                            }
+                            "DOLBY-SAFE • $countText"
+                        }
+                        DspEngineStatus.Listening -> "DOLBY-SAFE • LISTENING FOR PLAYERS"
                         is DspEngineStatus.Fallback -> dspStatus.reason.uppercase(Locale.US)
-                        DspEngineStatus.Inactive -> "SESSION 0 STANDBY"
+                        DspEngineStatus.Inactive -> "PER-APP DSP STANDBY"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = colorScheme.onSurfaceVariant,
@@ -618,7 +627,7 @@ fun AcousticHeroCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Pre −3.0 dB • 62Hz −5.5 • 4kHz +3.5",
+                            text = "Pre −4.5 dB • 62Hz −5.5 • 4kHz +3.5",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (presetActive) colorScheme.primary else colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1081,7 +1090,7 @@ fun OutputStageCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("-12 dB", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
-                Text("−3.0 dB (Z2)", style = MaterialTheme.typography.labelSmall, color = colorScheme.secondary)
+                Text("−4.5 dB (Dolby-Safe)", style = MaterialTheme.typography.labelSmall, color = colorScheme.secondary)
                 Text("+12 dB", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
             }
 

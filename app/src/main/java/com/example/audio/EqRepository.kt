@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-private val Context.eqDataStore: DataStore<Preferences> by preferencesDataStore(name = "neckband_eq_prefs_v2")
+private val Context.eqDataStore: DataStore<Preferences> by preferencesDataStore(name = "neckband_eq_prefs_v3")
 
 /**
  * Shared process-wide state repository bridging [com.example.AudioService],

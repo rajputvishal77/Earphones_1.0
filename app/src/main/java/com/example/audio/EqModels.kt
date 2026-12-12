@@ -17,9 +17,9 @@ object EqConstants {
     const val MIN_PREAMP_DB = -12f
     const val MAX_PREAMP_DB = 12f
 
-    // Hardware calibration defaults for OnePlus Bullets Wireless Z2 (32-ohm amp)
-    // driving lower-impedance 13mm boAt BassHeads 122 ANC drivers
-    const val DEFAULT_Z2_BOAT_PREAMP_DB = -3.0f
+    // Dolby-safe headroom default (-4.5 dB) for OnePlus Bullets Wireless Z2 (32-ohm amp)
+    // driving 13mm boAt BassHeads 122 ANC drivers alongside OnePlus 9R Dolby Atmos
+    const val DEFAULT_Z2_BOAT_PREAMP_DB = -4.5f
     const val LIMITER_THRESHOLD_DB = -1.0f
 
     // Optional Bass Boost low-shelf (applied in DynamicsProcessing Pre-EQ)
@@ -71,10 +71,6 @@ data class EqSettings(
     val preAmpGainDb: Float = EqConstants.DEFAULT_Z2_BOAT_PREAMP_DB,
     val bassBoostEnabled: Boolean = false,
 ) {
-    /**
-     * Checks whether the current band gains and Pre-Amp match the exact
-     * OnePlus Bullets Wireless Z2 + boAt BassHeads 122 ANC calibration.
-     */
     fun matchesZ2BoatCalibration(): Boolean {
         if (abs(preAmpGainDb - EqConstants.DEFAULT_Z2_BOAT_PREAMP_DB) > 0.05f) return false
         if (bandGains.size != EqConstants.Z2_BOAT_CALIBRATION_GAINS.size) return false
@@ -83,9 +79,6 @@ data class EqSettings(
         }
     }
 
-    /**
-     * Computes Pre-EQ shelf gains when Bass Boost is enabled.
-     */
     fun computeBassBoostPreEqGains(): FloatArray {
         return if (bassBoostEnabled) {
             floatArrayOf(
@@ -98,10 +91,6 @@ data class EqSettings(
         }
     }
 
-    /**
-     * Evaluates a smooth continuous frequency response curve (dB) at [freqHz]
-     * for real-time visualization of the active 10-band DSP chain.
-     */
     fun evaluateResponseAtHz(freqHz: Float): Float {
         if (!isMasterEnabled) return 0f
 
@@ -114,7 +103,6 @@ data class EqSettings(
             totalDb += EqConstants.BASS_BOOST_62HZ_DB * exp(-bassDist * bassDist)
         }
 
-        // Smooth octave-width Gaussian interpolation across the 10 ISO bands
         EqConstants.EQ_BANDS.forEachIndexed { index, band ->
             val gain = bandGains.getOrElse(index) { 0f }
             if (gain != 0f) {
@@ -137,6 +125,11 @@ data class BluetoothAudioStatus(
 
 sealed interface DspEngineStatus {
     data object Inactive : DspEngineStatus
-    data class Active(val engineName: String, val sessionId: Int = 0) : DspEngineStatus
+    data object Listening : DspEngineStatus
+    data class Active(
+        val engineName: String,
+        val activeSessionCount: Int,
+        val activeAppLabel: String? = null,
+    ) : DspEngineStatus
     data class Fallback(val reason: String) : DspEngineStatus
 }

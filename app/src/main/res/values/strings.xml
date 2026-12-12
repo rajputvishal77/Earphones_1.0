@@ -14,7 +14,7 @@
 
     <string name="preset_title">OnePlus Z2 + boAt 122 ANC</string>
     <string name="preset_subtitle">Calibrated for 32-ohm Z2 amp driving 13mm boAt BassHeads 122 ANC drivers</string>
-    <string name="preset_chip_preamp">Pre-Amp −3.0 dB</string>
+    <string name="preset_chip_preamp">Pre-Amp −4.5 dB</string>
     <string name="preset_chip_bass">62 Hz  −5.5 dB</string>
     <string name="preset_chip_vocals">4 kHz  +3.5 dB</string>
     <string name="preset_toggle_desc">Toggle OnePlus Bullets Wireless Z2 and boAt BassHeads 122 ANC calibration preset</string>
@@ -28,13 +28,13 @@
 
     <string name="output_stage_title">Gain &amp; Output</string>
     <string name="preamp_label">Pre-Amp</string>
-    <string name="preamp_hint">−3.0 dB default protects 13mm boAt drivers from Z2 amp clipping</string>
+    <string name="preamp_hint">−4.5 dB Dolby-safe headroom prevents clipping with Dolby Atmos + boAt drivers</string>
     <string name="bass_boost_title">Bass Boost</string>
     <string name="bass_boost_subtitle">+4.0 dB sub-bass shelf below 125 Hz</string>
     <string name="bass_boost_toggle_desc">Toggle bass boost</string>
 
     <string name="service_title">Engine &amp; Quick Controls</string>
-    <string name="service_running">Session 0 locked in background</string>
+    <string name="service_running">Dolby-safe per-app DSP active in background</string>
     <string name="service_stopped">Background service stopped</string>
     <string name="service_action_start">Start</string>
     <string name="service_action_stop">Stop</string>
@@ -54,13 +54,13 @@
 
     <string name="quick_tile_label">Neckband EQ</string>
     <string name="quick_tile_subtitle_off">Off</string>
-    <string name="quick_tile_subtitle_z2">Z2 + boAt • −3 dB</string>
+    <string name="quick_tile_subtitle_z2">Z2 + boAt • −4.5 dB</string>
     <string name="quick_tile_subtitle_custom">Active</string>
 
     <string name="widget_description">1-tap toggle for Neckband EQ without opening the app</string>
     <string name="widget_status_off">Off • Tap to enable</string>
-    <string name="widget_status_z2">Z2 + boAt 122 • −3 dB</string>
-    <string name="widget_status_on">Active • Session 0</string>
+    <string name="widget_status_z2">Z2 + boAt • −4.5 dB</string>
+    <string name="widget_status_on">Dolby-Safe Active</string>
     <string name="widget_pill_on">ON</string>
     <string name="widget_pill_off">OFF</string>
 </resources>
