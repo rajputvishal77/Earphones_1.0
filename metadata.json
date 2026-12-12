@@ -1,0 +1,6 @@
+{
+  "name": "Neckband EQ",
+  "description": "System-wide Bluetooth equalizer using Android DynamicsProcessing attached to audio session 0 with OnePlus + boAt driver compensation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
