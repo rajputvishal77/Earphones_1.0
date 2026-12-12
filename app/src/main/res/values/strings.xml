@@ -22,23 +22,27 @@
     <string name="curve_title">10-Band Frequency Response</string>
     <string name="curve_limiter_badge">Limiter −1.0 dB</string>
 
-    <string name="manual_eq_title">10-Band Equalizer (31 Hz – 16 kHz)</string>
-    <string name="reset_flat">Flat 0 dB</string>
+    <string name="manual_eq_title">10-Band EQ</string>
+    <string name="preset_quick_chip">Z2 Cal</string>
+    <string name="reset_flat">Flat</string>
 
-    <string name="output_stage_title">Output &amp; Headroom Stage</string>
-    <string name="preamp_label">Pre-Amp Gain</string>
-    <string name="preamp_hint">Default −3.0 dB prevents clipping on lower-impedance boAt drivers</string>
+    <string name="output_stage_title">Gain &amp; Output</string>
+    <string name="preamp_label">Pre-Amp</string>
+    <string name="preamp_hint">−3.0 dB default protects 13mm boAt drivers from Z2 amp clipping</string>
     <string name="bass_boost_title">Bass Boost</string>
-    <string name="bass_boost_subtitle">Adds +4.0 dB punchy sub-bass shelf below 125 Hz</string>
+    <string name="bass_boost_subtitle">+4.0 dB sub-bass shelf below 125 Hz</string>
     <string name="bass_boost_toggle_desc">Toggle bass boost</string>
 
-    <string name="service_title">Background Engine &amp; Quick Toggle</string>
-    <string name="service_running">Foreground service keeping Session 0 alive</string>
-    <string name="service_stopped">Service stopped • tap Start or Quick Tile to enable</string>
+    <string name="service_title">Engine &amp; Quick Controls</string>
+    <string name="service_running">Session 0 locked in background</string>
+    <string name="service_stopped">Background service stopped</string>
     <string name="service_action_start">Start</string>
     <string name="service_action_stop">Stop</string>
-    <string name="add_quick_tile_button">Pin Quick Settings Tile</string>
-    <string name="quick_tile_hint">Toggle EQ from Quick Settings shade or Home Screen widget without opening the app</string>
+    <string name="add_quick_tile_button">Quick Tile</string>
+    <string name="quick_tile_hint">Toggle EQ from Quick Settings or Home Widget without opening the app</string>
+    <string name="battery_unrestricted_ok">Battery Unrestricted</string>
+    <string name="battery_restricted_hint">Battery Optimized • Fix for OxygenOS</string>
+    <string name="battery_fix_button">Fix Battery</string>
 
     <string name="notif_channel_name">Equalizer Engine</string>
     <string name="notif_channel_desc">Keeps global DynamicsProcessing equalizer active in the background</string>

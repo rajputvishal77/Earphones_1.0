@@ -3,11 +3,16 @@ package com.example
 import android.Manifest
 import android.app.StatusBarManager
 import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,17 +47,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.EqUiState
 import com.example.ui.EqViewModel
+import com.example.ui.components.AcousticHeroCard
 import com.example.ui.components.BackgroundServiceCard
-import com.example.ui.components.BluetoothStatusCard
-import com.example.ui.components.ConsoleHeader
-import com.example.ui.components.FrequencyResponseCard
+import com.example.ui.components.ConsoleHeaderStrip
 import com.example.ui.components.ManualEqRackCard
 import com.example.ui.components.OutputStageCard
-import com.example.ui.components.Z2BoatCalibrationCard
 import com.example.ui.theme.NeckbandEqTheme
 
 class MainActivity : ComponentActivity() {
@@ -79,7 +86,26 @@ fun EqualizerConsoleRoute(
     viewModel: EqViewModel = viewModel(),
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    fun checkBatteryUnrestricted(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+    }
+
+    var isBatteryUnrestricted by remember { mutableStateOf(checkBatteryUnrestricted()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryUnrestricted = checkBatteryUnrestricted()
+                viewModel.refreshBluetoothStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var hasNotificationPermission by remember {
         mutableStateOf(
@@ -151,6 +177,7 @@ fun EqualizerConsoleRoute(
         uiState = uiState,
         needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !hasNotificationPermission,
+        isBatteryUnrestricted = isBatteryUnrestricted,
         canPinQuickTile = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
         onToggleMaster = viewModel::toggleMasterEnabled,
         onToggleZ2BoatPreset = viewModel::toggleZ2BoatPreset,
@@ -177,6 +204,14 @@ fun EqualizerConsoleRoute(
                 ) { /* User responded to system Add Quick Settings Tile dialog */ }
             }
         },
+        onOpenBatterySettings = {
+            val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+            val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            runCatching { context.startActivity(appDetailsIntent) }
+                .onFailure { runCatching { context.startActivity(batteryListIntent) } }
+        },
         onRequestBluetoothPermission = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
@@ -194,6 +229,7 @@ fun EqualizerConsoleRoute(
 fun EqualizerConsoleScreen(
     uiState: EqUiState,
     needsNotificationPermission: Boolean,
+    isBatteryUnrestricted: Boolean,
     canPinQuickTile: Boolean,
     onToggleMaster: (Boolean) -> Unit,
     onToggleZ2BoatPreset: (Boolean) -> Unit,
@@ -204,6 +240,7 @@ fun EqualizerConsoleScreen(
     onRefreshBluetooth: () -> Unit,
     onToggleService: () -> Unit,
     onPinQuickTile: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
 ) {
@@ -225,21 +262,21 @@ fun EqualizerConsoleScreen(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                primaryGlow.copy(alpha = if (uiState.settings.isMasterEnabled) 0.14f else 0.04f),
+                                primaryGlow.copy(alpha = if (uiState.settings.isMasterEnabled) 0.12f else 0.03f),
                                 bgColor.copy(alpha = 0f),
                             ),
-                            center = Offset(size.width * 0.85f, size.height * 0.08f),
-                            radius = size.width * 0.9f,
+                            center = Offset(size.width * 0.85f, size.height * 0.06f),
+                            radius = size.width * 0.85f,
                         ),
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                secondaryGlow.copy(alpha = if (uiState.bluetoothStatus.isConnected) 0.12f else 0.04f),
+                                secondaryGlow.copy(alpha = if (uiState.bluetoothStatus.isConnected) 0.10f else 0.03f),
                                 bgColor.copy(alpha = 0f),
                             ),
-                            center = Offset(size.width * 0.12f, size.height * 0.24f),
-                            radius = size.width * 0.75f,
+                            center = Offset(size.width * 0.10f, size.height * 0.22f),
+                            radius = size.width * 0.70f,
                         ),
                     )
                 }
@@ -249,37 +286,25 @@ fun EqualizerConsoleScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 640.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .widthIn(max = 600.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item(key = "header") {
-                    ConsoleHeader(
+                item(key = "header_strip") {
+                    ConsoleHeaderStrip(
                         isMasterEnabled = uiState.settings.isMasterEnabled,
+                        btStatus = uiState.bluetoothStatus,
+                        dspStatus = uiState.dspStatus,
                         onToggleMaster = onToggleMaster,
-                    )
-                }
-
-                item(key = "bluetooth_status") {
-                    BluetoothStatusCard(
-                        status = uiState.bluetoothStatus,
-                        onRefresh = onRefreshBluetooth,
+                        onRefreshBluetooth = onRefreshBluetooth,
                         onRequestBtPermission = onRequestBluetoothPermission,
                     )
                 }
 
-                item(key = "frequency_response") {
-                    FrequencyResponseCard(
+                item(key = "acoustic_hero") {
+                    AcousticHeroCard(
                         settings = uiState.settings,
-                        dspStatus = uiState.dspStatus,
-                    )
-                }
-
-                item(key = "z2_boat_calibration") {
-                    Z2BoatCalibrationCard(
-                        enabled = uiState.settings.z2BoatPresetEnabled,
-                        masterEnabled = uiState.settings.isMasterEnabled,
-                        onToggle = onToggleZ2BoatPreset,
+                        onToggleZ2BoatPreset = onToggleZ2BoatPreset,
                     )
                 }
 
@@ -287,7 +312,9 @@ fun EqualizerConsoleScreen(
                     ManualEqRackCard(
                         bandGains = uiState.settings.bandGains,
                         masterEnabled = uiState.settings.isMasterEnabled,
+                        isZ2CalActive = uiState.settings.z2BoatPresetEnabled,
                         onBandGainChange = onBandGainChange,
+                        onApplyZ2Preset = { onToggleZ2BoatPreset(true) },
                         onResetFlat = onResetFlat,
                     )
                 }
@@ -306,9 +333,11 @@ fun EqualizerConsoleScreen(
                     BackgroundServiceCard(
                         isServiceRunning = uiState.isServiceRunning,
                         needsNotificationPermission = needsNotificationPermission,
+                        isBatteryUnrestricted = isBatteryUnrestricted,
                         canPinQuickTile = canPinQuickTile,
                         onToggleService = onToggleService,
                         onPinQuickTile = onPinQuickTile,
+                        onOpenBatterySettings = onOpenBatterySettings,
                         onRequestNotificationPermission = onRequestNotificationPermission,
                     )
                 }

@@ -49,6 +49,7 @@ class AudioService : Service() {
 
     private var lastAppliedSettings: EqSettings? = null
     private var lastNotificationKey: String? = null
+    private var lastBluetoothConnected: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -206,7 +207,14 @@ class AudioService : Service() {
             ) { settings, btStatus ->
                 settings to btStatus
             }.collect { (settings, btStatus) ->
-                applySettingsToEngine(settings, forceAll = false)
+                // On OxygenOS (e.g., OnePlus 9R), switching output route from speaker to BT A2DP
+                // can reset global session 0 effects; re-attach cleanly on BT connect.
+                if (btStatus.isConnected && !lastBluetoothConnected && settings.isMasterEnabled) {
+                    initAudioEngine()
+                } else {
+                    applySettingsToEngine(settings, forceAll = false)
+                }
+                lastBluetoothConnected = btStatus.isConnected
                 updateNotificationIfChanged(settings, btStatus.isConnected, btStatus.deviceName)
             }
         }
@@ -415,7 +423,7 @@ class AudioService : Service() {
         private const val CHANNEL_ID = "neckband_eq_dsp_channel"
         private const val NOTIFICATION_ID = 1001
         private const val GLOBAL_AUDIO_SESSION_ID = 0
-        private const val DSP_PRIORITY = 0
+        private const val DSP_PRIORITY = 100
         private const val CHANNEL_COUNT = 2
 
         const val ACTION_START_SERVICE = "com.example.action.START_EQ_SERVICE"
