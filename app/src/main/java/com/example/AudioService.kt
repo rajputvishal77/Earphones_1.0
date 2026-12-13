@@ -45,8 +45,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * (Spotify, Poweramp, local players, etc.).
  *
  * Forwards dedicated per-app session IDs (> 0) to [AudioService] while [AudioService] also
- * maintains a Global Session 0 fallback + 1.5-second watchdog for players like YouTube, Chrome,
- * and games that do not broadcast an audio session ID on non-root devices.
+ * maintains a Global Session 0 fallback + Dolby-aware 1.5-second watchdog for players like
+ * YouTube, Chrome, and games that do not broadcast an audio session ID on non-root devices.
  */
 class AudioSessionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -87,8 +87,7 @@ class AudioSessionReceiver : BroadcastReceiver() {
 }
 
 /**
- * Hybrid Session + 1.5-Second Watchdog Foreground Service designed to work reliably on non-root
- * Android devices (including OnePlus 9R with Dolby Atmos enabled):
+ * Hybrid Session + Dolby-Aware 1.5-Second Watchdog Foreground Service:
  *
  * 1. Dedicated Per-App Sessions (`sessionId > 0`):
  *    Listens for [AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION] and
@@ -97,20 +96,13 @@ class AudioSessionReceiver : BroadcastReceiver() {
  * 2. Global Session 0 Fallback (`audioSessionId = 0`):
  *    Always maintains a fallback `DynamicsProcessing(Int.MAX_VALUE, 0, config)` instance so
  *    YouTube, Chrome, and games still get equalized when they do not broadcast a session ID.
- * 3. 1.5-Second Watchdog Coroutine Loop:
- *    Checks `enabled` and `hasControl()` every 1.5 seconds across both Global Session 0 and
- *    active per-app sessions. If Dolby Atmos steals control (`hasControl() == false`) or disables
- *    an effect, the watchdog automatically releases and re-creates the instance at
- *    [Int.MAX_VALUE] priority to reclaim the audio pipeline.
+ * 3. Dolby Atmos Mode & Battery-Aware Watchdog:
+ *    - Dolby Mode ON (Default): -2.5 dB Pre-Amp + Dolby-balanced Z2-to-boAt 122 ANC curve +
+ *      1.5-second watchdog loop active to reclaim control if Dolby Atmos overrides DynamicsProcessing.
+ *    - Dolby Mode OFF: -1.0 dB Pre-Amp + fuller bass-compensated curve + watchdog paused to save battery.
  * 4. Live Status Telemetry:
- *    Exposes [dspStatusText] (`StateFlow<String>`) showing active session count and live
- *    `hasControl()` status for on-screen verification.
- *
- * Default Calibration (OnePlus Bullets Wireless Z2 -> 13mm boAt BassHeads 122 ANC):
- * - Pre-Amp: -4.5 dB Dolby-safe headroom
- * - 10-Band EQ: 31Hz -4.0, 62Hz -5.5, 125Hz -4.0, 250Hz -1.5, 500Hz 0.0,
- *               1kHz +1.5, 2kHz +3.0, 4kHz +3.5, 8kHz +1.0, 16kHz 0.0 dB
- * - Limiter: Enabled at -1.0 dB threshold
+ *    Exposes [dspStatusText] (`StateFlow<String>`) showing active session count, Dolby/Watchdog
+ *    state, and live `hasControl()` status for on-screen verification.
  */
 class AudioService : Service() {
 
@@ -165,9 +157,9 @@ class AudioService : Service() {
 
         registerAudioSessionReceiver()
         ensureGlobalFallbackSession(forceRecreate = false)
+        syncWatchdogForDolbyMode(EqRepository.settings.value.dolbyModeEnabled)
         publishDspStatus()
         observeStateUpdates()
-        startWatchdogLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -180,6 +172,16 @@ class AudioService : Service() {
             ACTION_TOGGLE_MASTER -> {
                 val next = !EqRepository.settings.value.isMasterEnabled
                 EqRepository.setMasterEnabled(next)
+            }
+
+            ACTION_SET_DOLBY_MODE -> {
+                val enabled = intent.getBooleanExtra(
+                    EXTRA_DOLBY_MODE_ENABLED,
+                    !EqRepository.settings.value.dolbyModeEnabled,
+                )
+                if (EqRepository.settings.value.dolbyModeEnabled != enabled) {
+                    EqRepository.setDolbyMode(enabled)
+                }
             }
 
             ACTION_TOGGLE_PRESET -> {
@@ -203,6 +205,8 @@ class AudioService : Service() {
         ensureGlobalFallbackSession(forceRecreate = false)
 
         val currentSettings = EqRepository.settings.value
+        syncWatchdogForDolbyMode(currentSettings.dolbyModeEnabled)
+
         val btStatus = EqRepository.bluetoothStatus.value
         val notification = buildNotification(
             settings = currentSettings,
@@ -236,8 +240,7 @@ class AudioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        watchdogJob?.cancel()
-        watchdogJob = null
+        pauseWatchdogLoop()
         unregisterAudioSessionReceiver()
         releaseAllSessions()
         EqRepository.releaseBluetoothMonitor()
@@ -266,15 +269,23 @@ class AudioService : Service() {
     }
 
     /**
-     * 1.5-second watchdog coroutine loop:
-     * Monitors both Global Session 0 and every per-app session for `enabled` and `hasControl()`.
-     * If Dolby Atmos (or another system effect) steals control or disables the effect,
-     * automatically releases and re-creates the [DynamicsProcessing] instance at [Int.MAX_VALUE]
-     * priority to reclaim the audio pipeline.
+     * Runs the 1.5-second watchdog coroutine only when Dolby Atmos Mode is ON.
+     * Pauses the watchdog loop when Dolby Atmos Mode is OFF to conserve battery.
      */
+    private fun syncWatchdogForDolbyMode(dolbyModeEnabled: Boolean) {
+        if (dolbyModeEnabled) {
+            if (watchdogJob?.isActive != true) {
+                startWatchdogLoop()
+            }
+        } else {
+            pauseWatchdogLoop()
+        }
+    }
+
     private fun startWatchdogLoop() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
+            Log.i(TAG, "Started 1.5-second Dolby Atmos Watchdog loop")
             while (isActive) {
                 delay(WATCHDOG_INTERVAL_MS)
                 runWatchdogCheck()
@@ -282,8 +293,18 @@ class AudioService : Service() {
         }
     }
 
+    private fun pauseWatchdogLoop() {
+        if (watchdogJob != null) {
+            watchdogJob?.cancel()
+            watchdogJob = null
+            Log.i(TAG, "Paused 1.5-second Watchdog loop (Dolby Mode OFF — battery saver)")
+        }
+    }
+
     private fun runWatchdogCheck() {
         val settings = EqRepository.settings.value
+        if (!settings.dolbyModeEnabled) return
+
         var reclaimedAny = false
 
         synchronized(dspLock) {
@@ -478,7 +499,6 @@ class AudioService : Service() {
             )
             true
         } catch (e: Exception) {
-            // If the media player silently closed the session, prune it cleanly
             sessionPackages.remove(sessionId)
             Log.w(TAG, "Pruned closed/unavailable app session $sessionId: ${e.message}")
             false
@@ -574,10 +594,10 @@ class AudioService : Service() {
         // Create with Int.MAX_VALUE priority so our EQ wins over Dolby Atmos / OEM effects
         val dp = DynamicsProcessing(DSP_PRIORITY, sessionId, config)
 
-        // Immediately reflect control-loss events in UI status; the 1.5s watchdog will reclaim
+        // Immediately reflect control-loss events in UI status
         dp.setControlStatusListener { _, controlGranted ->
             if (!controlGranted) {
-                Log.w(TAG, "Control lost on session $sessionId — watchdog will reclaim")
+                Log.w(TAG, "Control lost on session $sessionId")
             }
             publishDspStatus()
         }
@@ -609,6 +629,7 @@ class AudioService : Service() {
                 val btJustConnected = btStatus.isConnected && !lastBluetoothConnected
                 lastBluetoothConnected = btStatus.isConnected
 
+                syncWatchdogForDolbyMode(settings.dolbyModeEnabled)
                 applySettingsToAllSessions(settings, forceAll = btJustConnected)
                 publishDspStatus()
                 updateNotificationIfChanged(settings, btStatus.isConnected, btStatus.deviceName)
@@ -689,7 +710,7 @@ class AudioService : Service() {
 
             val reEnabled = previous?.isMasterEnabled == false
 
-            // 1. Dolby-safe Pre-Amp gain (-4.5 dB default)
+            // 1. Pre-Amp gain (-2.5 dB when Dolby Mode ON, -1.0 dB when Dolby Mode OFF)
             if (forceAll || reEnabled || previous?.preAmpGainDb != settings.preAmpGainDb) {
                 dp.setInputGainAllChannelsTo(settings.preAmpGainDb)
             }
@@ -711,7 +732,7 @@ class AudioService : Service() {
                 dp.setPreEqAllChannelsTo(preEq)
             }
 
-            // 3. Post-EQ: Exact 10-band Z2-to-boAt 122 ANC curve (31 Hz to 16 kHz)
+            // 3. Post-EQ: Exact 10-band curve (31 Hz to 16 kHz)
             if (forceAll || reEnabled || previous?.bandGains != settings.bandGains) {
                 val postEq = DynamicsProcessing.Eq(
                     true,
@@ -840,6 +861,12 @@ class AudioService : Service() {
             }
         }
 
+        val dolbyLabel = if (settings.dolbyModeEnabled) {
+            "Dolby ON (Watchdog)"
+        } else {
+            "Dolby OFF (Watchdog Paused)"
+        }
+
         val statusLine = buildString {
             when {
                 snap.totalSessions == 0 -> append("Init Failed")
@@ -848,9 +875,10 @@ class AudioService : Service() {
                 !snap.hasControl -> append("Reclaiming (Dolby)")
                 else -> append("Enabling")
             }
+            append(" • $dolbyLabel")
             append(" • Sessions: ${snap.totalSessions} ($scopeSummary)")
             append(" • hasControl: ${snap.hasControl}")
-            if (snap.reclaims > 0) {
+            if (settings.dolbyModeEnabled && snap.reclaims > 0) {
                 append(" • Reclaims: ${snap.reclaims}")
             }
         }
@@ -865,7 +893,7 @@ class AudioService : Service() {
             }
             EqRepository.updateDspStatus(
                 DspEngineStatus.Active(
-                    engineName = if (snap.hasControl) "Hybrid DSP" else "Reclaiming DSP",
+                    engineName = if (settings.dolbyModeEnabled) "Dolby ON DSP" else "Dolby OFF DSP",
                     activeSessionCount = snap.totalSessions,
                     activeAppLabel = label,
                 ),
@@ -897,9 +925,9 @@ class AudioService : Service() {
         btDeviceName: String?,
     ): String {
         val snap = captureHealthSnapshot()
-        return "${settings.isMasterEnabled}|${settings.z2BoatPresetEnabled}|" +
-            "${snap.totalSessions}|${snap.hasControl}|${snap.activeAppLabel.orEmpty()}|" +
-            "$btConnected|${btDeviceName.orEmpty()}"
+        return "${settings.isMasterEnabled}|${settings.dolbyModeEnabled}|" +
+            "${settings.z2BoatPresetEnabled}|${snap.totalSessions}|${snap.hasControl}|" +
+            "${snap.activeAppLabel.orEmpty()}|$btConnected|${btDeviceName.orEmpty()}"
     }
 
     private fun updateNotificationIfChanged(
@@ -951,14 +979,9 @@ class AudioService : Service() {
             if (!settings.isMasterEnabled) {
                 append("Bypassed")
             } else {
-                append("Sessions: ${snap.totalSessions}")
-                if (snap.activeAppLabel != null) {
-                    append(" (${snap.activeAppLabel})")
-                }
+                append(if (settings.dolbyModeEnabled) "Dolby ON (−2.5 dB)" else "Dolby OFF (−1.0 dB)")
+                append(" • Sessions: ${snap.totalSessions}")
                 append(" • Control: ${if (snap.hasControl) "OK" else "Reclaiming"}")
-            }
-            if (settings.isMasterEnabled && settings.z2BoatPresetEnabled) {
-                append(" • Z2+boAt")
             }
             if (btConnected) {
                 append(" • ")
@@ -1003,12 +1026,14 @@ class AudioService : Service() {
         const val ACTION_START_SERVICE = "com.example.action.START_EQ_SERVICE"
         const val ACTION_STOP_SERVICE = "com.example.action.STOP_EQ_SERVICE"
         const val ACTION_TOGGLE_MASTER = "com.example.action.TOGGLE_MASTER_EQ"
+        const val ACTION_SET_DOLBY_MODE = "com.example.action.SET_DOLBY_MODE"
         const val ACTION_TOGGLE_PRESET = "com.example.action.TOGGLE_Z2_BOAT_PRESET"
         const val ACTION_ATTACH_SESSION = "com.example.action.ATTACH_AUDIO_SESSION"
         const val ACTION_DETACH_SESSION = "com.example.action.DETACH_AUDIO_SESSION"
 
         const val EXTRA_SESSION_ID = "extra_audio_session_id"
         const val EXTRA_SESSION_PACKAGE = "extra_audio_session_package"
+        const val EXTRA_DOLBY_MODE_ENABLED = "extra_dolby_mode_enabled"
 
         fun start(context: Context) {
             val intent = Intent(context, AudioService::class.java).apply {

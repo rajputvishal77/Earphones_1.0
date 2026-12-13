@@ -23,14 +23,24 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `default z2 boat 122 anc calibration matches exact 10-band curve and preamp`() {
+    fun `default dolby mode on calibration matches exact 10-band curve and preamp`() {
         val settings = EqSettings()
-        assertEquals(-4.5f, settings.preAmpGainDb, 0.01f)
+        assertTrue(settings.dolbyModeEnabled)
+        assertEquals(-2.5f, settings.preAmpGainDb, 0.01f)
         assertEquals(-1.0f, EqConstants.LIMITER_THRESHOLD_DB, 0.01f)
         assertEquals(
-            listOf(-4.0f, -5.5f, -4.0f, -1.5f, 0.0f, 1.5f, 3.0f, 3.5f, 1.0f, 0.0f),
+            listOf(1.5f, -1.5f, -2.5f, -1.0f, 0.0f, 1.0f, 2.5f, 3.0f, 1.0f, 0.0f),
             settings.bandGains,
         )
         assertTrue(settings.matchesZ2BoatCalibration())
+    }
+
+    @Test
+    fun `dolby mode off preset matches fuller bass-compensated curve and -1_0 dB preamp`() {
+        assertEquals(-1.0f, EqConstants.presetPreAmpForDolbyMode(false), 0.01f)
+        assertEquals(
+            listOf(3.0f, 0.5f, -2.0f, -1.0f, 0.0f, 1.0f, 2.5f, 3.0f, 1.5f, 0.5f),
+            EqConstants.presetGainsForDolbyMode(false),
+        )
     }
 }

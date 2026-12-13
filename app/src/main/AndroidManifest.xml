@@ -2,10 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Per-session audio effects (DynamicsProcessing on individual media app sessions) -->
+    <!-- Hybrid audio effects (Global Session 0 fallback + per-app DynamicsProcessing sessions) -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Foreground service to keep per-app DynamicsProcessing sessions alive with screen off -->
+    <!-- Foreground service to keep DynamicsProcessing and optional 1.5s Dolby watchdog alive -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
@@ -46,7 +46,7 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Captures individual media app audio sessions (Spotify, YouTube, local players) without touching Session 0 -->
+        <!-- Captures individual media app audio sessions (Spotify, local players, etc.) -->
         <receiver
             android:name=".AudioSessionReceiver"
             android:enabled="true"
@@ -57,12 +57,27 @@
             </intent-filter>
         </receiver>
 
-        <!-- Quick Settings Tile for 1-tap toggle without opening the app -->
+        <!-- Quick Settings Tile for 1-tap Master EQ toggle without opening the app -->
         <service
             android:name=".EqQuickTileService"
             android:exported="true"
             android:icon="@drawable/ic_eq_notification"
             android:label="@string/quick_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- Quick Settings Tile for 1-tap Dolby Atmos EQ Mode toggle (Dolby ON -2.5 dB vs OFF -1.0 dB) -->
+        <service
+            android:name=".DolbyModeTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_eq_notification"
+            android:label="@string/dolby_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

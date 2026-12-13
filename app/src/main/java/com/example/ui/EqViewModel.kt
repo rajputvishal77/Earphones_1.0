@@ -56,6 +56,11 @@ class EqViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleDolbyMode(enabled: Boolean) {
+        EqRepository.setDolbyMode(enabled)
+        ensureServiceActiveIfMasterOn()
+    }
+
     fun toggleZ2BoatPreset(enabled: Boolean) {
         EqRepository.setZ2BoatPreset(enabled)
         ensureServiceActiveIfMasterOn()

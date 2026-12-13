@@ -17,9 +17,14 @@ object EqConstants {
     const val MIN_PREAMP_DB = -12f
     const val MAX_PREAMP_DB = 12f
 
-    // Dolby-safe headroom default (-4.5 dB) for OnePlus Bullets Wireless Z2 (32-ohm amp)
-    // driving 13mm boAt BassHeads 122 ANC drivers alongside OnePlus 9R Dolby Atmos
-    const val DEFAULT_Z2_BOAT_PREAMP_DB = -4.5f
+    // Dolby Atmos Mode ON (Default): -2.5 dB headroom to prevent clipping when Dolby boosts volume/bass
+    const val DOLBY_ON_PREAMP_DB = -2.5f
+
+    // Dolby Atmos Mode OFF: -1.0 dB for fuller output without Dolby's boost
+    const val DOLBY_OFF_PREAMP_DB = -1.0f
+
+    // Default Pre-Amp aliases Dolby ON (default mode)
+    const val DEFAULT_Z2_BOAT_PREAMP_DB = DOLBY_ON_PREAMP_DB
     const val LIMITER_THRESHOLD_DB = -1.0f
 
     // Optional Bass Boost low-shelf (applied in DynamicsProcessing Pre-EQ)
@@ -40,19 +45,36 @@ object EqConstants {
         EqBandSpec(index = 9, label = "16 kHz", centerHz = 16000f, cutoffHz = 20000f),
     )
 
-    // Exact calibration curve for OnePlus Bullets Wireless Z2 + 13mm boAt BassHeads 122 ANC drivers
-    val Z2_BOAT_CALIBRATION_GAINS: List<Float> = listOf(
-        -4.0f, // 31 Hz
-        -5.5f, // 62 Hz
-        -4.0f, // 125 Hz
-        -1.5f, // 250 Hz
+    // Dolby Mode ON (Default): Dolby-balanced Z2-to-boAt 122 ANC 10-band curve
+    val DOLBY_ON_BAND_GAINS: List<Float> = listOf(
+        1.5f,  // 31 Hz
+        -1.5f, // 62 Hz
+        -2.5f, // 125 Hz
+        -1.0f, // 250 Hz
         0.0f,  // 500 Hz
-        1.5f,  // 1 kHz
-        3.0f,  // 2 kHz
-        3.5f,  // 4 kHz
+        1.0f,  // 1 kHz
+        2.5f,  // 2 kHz
+        3.0f,  // 4 kHz
         1.0f,  // 8 kHz
         0.0f,  // 16 kHz
     )
+
+    // Dolby Mode OFF: Fuller bass-compensated Z2-to-boAt 122 ANC 10-band curve
+    val DOLBY_OFF_BAND_GAINS: List<Float> = listOf(
+        3.0f,  // 31 Hz
+        0.5f,  // 62 Hz
+        -2.0f, // 125 Hz
+        -1.0f, // 250 Hz
+        0.0f,  // 500 Hz
+        1.0f,  // 1 kHz
+        2.5f,  // 2 kHz
+        3.0f,  // 4 kHz
+        1.5f,  // 8 kHz
+        0.5f,  // 16 kHz
+    )
+
+    // Backwards-compatible alias for default Z2-to-boAt calibration curve
+    val Z2_BOAT_CALIBRATION_GAINS: List<Float> = DOLBY_ON_BAND_GAINS
 
     val FLAT_BAND_GAINS: List<Float> = List(EQ_BANDS.size) { 0.0f }
 
@@ -62,20 +84,31 @@ object EqConstants {
         160f,
         20000f,
     )
+
+    fun presetGainsForDolbyMode(dolbyModeEnabled: Boolean): List<Float> {
+        return if (dolbyModeEnabled) DOLBY_ON_BAND_GAINS else DOLBY_OFF_BAND_GAINS
+    }
+
+    fun presetPreAmpForDolbyMode(dolbyModeEnabled: Boolean): Float {
+        return if (dolbyModeEnabled) DOLBY_ON_PREAMP_DB else DOLBY_OFF_PREAMP_DB
+    }
 }
 
 data class EqSettings(
     val isMasterEnabled: Boolean = true,
+    val dolbyModeEnabled: Boolean = true,
     val z2BoatPresetEnabled: Boolean = true,
-    val bandGains: List<Float> = EqConstants.Z2_BOAT_CALIBRATION_GAINS,
-    val preAmpGainDb: Float = EqConstants.DEFAULT_Z2_BOAT_PREAMP_DB,
+    val bandGains: List<Float> = EqConstants.DOLBY_ON_BAND_GAINS,
+    val preAmpGainDb: Float = EqConstants.DOLBY_ON_PREAMP_DB,
     val bassBoostEnabled: Boolean = false,
 ) {
     fun matchesZ2BoatCalibration(): Boolean {
-        if (abs(preAmpGainDb - EqConstants.DEFAULT_Z2_BOAT_PREAMP_DB) > 0.05f) return false
-        if (bandGains.size != EqConstants.Z2_BOAT_CALIBRATION_GAINS.size) return false
+        val targetPreAmp = EqConstants.presetPreAmpForDolbyMode(dolbyModeEnabled)
+        val targetBands = EqConstants.presetGainsForDolbyMode(dolbyModeEnabled)
+        if (abs(preAmpGainDb - targetPreAmp) > 0.05f) return false
+        if (bandGains.size != targetBands.size) return false
         return bandGains.indices.all { idx ->
-            abs(bandGains[idx] - EqConstants.Z2_BOAT_CALIBRATION_GAINS[idx]) <= 0.05f
+            abs(bandGains[idx] - targetBands[idx]) <= 0.05f
         }
     }
 

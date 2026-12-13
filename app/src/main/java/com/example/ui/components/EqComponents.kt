@@ -623,7 +623,11 @@ fun AcousticHeroCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Pre −4.5 dB • 62Hz −5.5 • 4kHz +3.5",
+                            text = if (settings.dolbyModeEnabled) {
+                                "Dolby ON • Pre −2.5 dB • 31Hz +1.5 • 4kHz +3.0"
+                            } else {
+                                "Dolby OFF • Pre −1.0 dB • 31Hz +3.0 • 4kHz +3.0"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (presetActive) colorScheme.primary else colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1003,6 +1007,7 @@ private fun VerticalEqFader(
 @Composable
 fun OutputStageCard(
     preAmpGainDb: Float,
+    dolbyModeEnabled: Boolean,
     bassBoostEnabled: Boolean,
     masterEnabled: Boolean,
     onPreAmpChange: (Float) -> Unit,
@@ -1086,7 +1091,11 @@ fun OutputStageCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("-12 dB", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
-                Text("−4.5 dB (Dolby-Safe)", style = MaterialTheme.typography.labelSmall, color = colorScheme.secondary)
+                Text(
+                    text = if (dolbyModeEnabled) "−2.5 dB (Dolby ON)" else "−1.0 dB (Dolby OFF)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.secondary,
+                )
                 Text("+12 dB", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
             }
 

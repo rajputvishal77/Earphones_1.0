@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.DolbyModeTileService
 import com.example.EqQuickTileService
 import com.example.EqToggleWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -21,11 +22,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-private val Context.eqDataStore: DataStore<Preferences> by preferencesDataStore(name = "neckband_eq_prefs_v3")
+private val Context.eqDataStore: DataStore<Preferences> by preferencesDataStore(name = "neckband_eq_prefs_v4")
 
 /**
  * Shared process-wide state repository bridging [com.example.AudioService],
- * [EqQuickTileService], [EqToggleWidgetProvider], and the Compose UI.
+ * [DolbyModeTileService], [EqQuickTileService], [EqToggleWidgetProvider], and the Compose UI.
  *
  * Optimizations:
  * - Debounces DataStore disk writes (250 ms) during rapid slider drags while updating
@@ -35,12 +36,13 @@ private val Context.eqDataStore: DataStore<Preferences> by preferencesDataStore(
  */
 object EqRepository {
 
-    private val KEY_MASTER_ENABLED = booleanPreferencesKey("master_enabled_v2")
-    private val KEY_Z2_BOAT_PRESET = booleanPreferencesKey("z2_boat_122_preset_v2")
-    private val KEY_PREAMP_DB = floatPreferencesKey("preamp_db_v2")
-    private val KEY_BASS_BOOST = booleanPreferencesKey("bass_boost_v2")
+    private val KEY_MASTER_ENABLED = booleanPreferencesKey("master_enabled_v4")
+    private val KEY_DOLBY_MODE = booleanPreferencesKey("dolby_mode_enabled_v4")
+    private val KEY_Z2_BOAT_PRESET = booleanPreferencesKey("z2_boat_122_preset_v4")
+    private val KEY_PREAMP_DB = floatPreferencesKey("preamp_db_v4")
+    private val KEY_BASS_BOOST = booleanPreferencesKey("bass_boost_v4")
     private val KEY_BANDS = List(EqConstants.EQ_BANDS.size) { index ->
-        floatPreferencesKey("eq_band_v2_$index")
+        floatPreferencesKey("eq_band_v4_$index")
     }
 
     private const val PERSIST_DEBOUNCE_MS = 250L
@@ -78,16 +80,20 @@ object EqRepository {
             isInitialized = true
             scope.launch {
                 val prefs = appCtx.eqDataStore.data.first()
+                val dolbyMode = prefs[KEY_DOLBY_MODE] ?: true
+                val defaultBands = EqConstants.presetGainsForDolbyMode(dolbyMode)
+                val defaultPreAmp = EqConstants.presetPreAmpForDolbyMode(dolbyMode)
+
                 val loadedBands = KEY_BANDS.mapIndexed { index, key ->
-                    val defaultGain = EqConstants.Z2_BOAT_CALIBRATION_GAINS[index]
-                    (prefs[key] ?: defaultGain)
+                    (prefs[key] ?: defaultBands[index])
                         .coerceIn(EqConstants.MIN_GAIN_DB, EqConstants.MAX_GAIN_DB)
                 }
-                val loadedPreAmp = (prefs[KEY_PREAMP_DB] ?: EqConstants.DEFAULT_Z2_BOAT_PREAMP_DB)
+                val loadedPreAmp = (prefs[KEY_PREAMP_DB] ?: defaultPreAmp)
                     .coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB)
 
                 _settings.value = EqSettings(
                     isMasterEnabled = prefs[KEY_MASTER_ENABLED] ?: true,
+                    dolbyModeEnabled = dolbyMode,
                     z2BoatPresetEnabled = prefs[KEY_Z2_BOAT_PRESET] ?: true,
                     bandGains = loadedBands,
                     preAmpGainDb = loadedPreAmp,
@@ -131,13 +137,30 @@ object EqRepository {
         notifyExternalToggles()
     }
 
+    /**
+     * Switches between Dolby Atmos Mode ON (-2.5 dB Pre-Amp + Dolby-balanced curve + 1.5s Watchdog)
+     * and Dolby Atmos Mode OFF (-1.0 dB Pre-Amp + fuller bass-compensated curve + Watchdog paused).
+     * Immediately syncs UI sliders, AudioService, and Quick Settings tiles.
+     */
+    fun setDolbyMode(enabled: Boolean) {
+        updateSettings(immediatePersist = true) { current ->
+            current.copy(
+                dolbyModeEnabled = enabled,
+                z2BoatPresetEnabled = true,
+                preAmpGainDb = EqConstants.presetPreAmpForDolbyMode(enabled),
+                bandGains = EqConstants.presetGainsForDolbyMode(enabled),
+            )
+        }
+        notifyExternalToggles()
+    }
+
     fun setZ2BoatPreset(enabled: Boolean) {
         updateSettings(immediatePersist = true) { current ->
             if (enabled) {
                 current.copy(
                     z2BoatPresetEnabled = true,
-                    bandGains = EqConstants.Z2_BOAT_CALIBRATION_GAINS,
-                    preAmpGainDb = EqConstants.DEFAULT_Z2_BOAT_PREAMP_DB,
+                    bandGains = EqConstants.presetGainsForDolbyMode(current.dolbyModeEnabled),
+                    preAmpGainDb = EqConstants.presetPreAmpForDolbyMode(current.dolbyModeEnabled),
                 )
             } else {
                 current.copy(
@@ -216,6 +239,7 @@ object EqRepository {
             }
             ctx.eqDataStore.edit { prefs ->
                 prefs[KEY_MASTER_ENABLED] = snapshot.isMasterEnabled
+                prefs[KEY_DOLBY_MODE] = snapshot.dolbyModeEnabled
                 prefs[KEY_Z2_BOAT_PRESET] = snapshot.z2BoatPresetEnabled
                 prefs[KEY_PREAMP_DB] = snapshot.preAmpGainDb
                 prefs[KEY_BASS_BOOST] = snapshot.bassBoostEnabled
@@ -229,6 +253,7 @@ object EqRepository {
     private fun notifyExternalToggles() {
         val ctx = appContext ?: return
         EqQuickTileService.requestTileUpdate(ctx)
+        DolbyModeTileService.requestTileUpdate(ctx)
         EqToggleWidgetProvider.updateAllWidgets(ctx)
     }
 }

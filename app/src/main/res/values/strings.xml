@@ -12,11 +12,21 @@
     <string name="bt_permission_needed">Grant Bluetooth permission to read device name</string>
     <string name="grant_permission">Allow</string>
 
+    <string name="dolby_mode_title">Dolby Atmos Mode</string>
+    <string name="dolby_mode_on_summary">ON • Pre −2.5 dB • Dolby-balanced curve • 1.5s Watchdog active</string>
+    <string name="dolby_mode_off_summary">OFF • Pre −1.0 dB • Fuller bass curve • Watchdog paused</string>
+    <string name="dolby_mode_toggle_desc">Toggle Dolby Atmos EQ Mode</string>
+    <string name="dolby_tile_label">Dolby EQ</string>
+    <string name="dolby_tile_subtitle_on">Dolby ON • −2.5 dB</string>
+    <string name="dolby_tile_subtitle_off">Dolby OFF • −1.0 dB</string>
+    <string name="dolby_tile_hint">Switch Dolby ON/OFF from your Quick Settings shade</string>
+    <string name="add_dolby_tile_button">Dolby Tile</string>
+
     <string name="preset_title">OnePlus Z2 + boAt 122 ANC</string>
     <string name="preset_subtitle">Calibrated for 32-ohm Z2 amp driving 13mm boAt BassHeads 122 ANC drivers</string>
-    <string name="preset_chip_preamp">Pre-Amp −4.5 dB</string>
-    <string name="preset_chip_bass">62 Hz  −5.5 dB</string>
-    <string name="preset_chip_vocals">4 kHz  +3.5 dB</string>
+    <string name="preset_chip_preamp">Pre-Amp −2.5 dB</string>
+    <string name="preset_chip_bass">31 Hz  +1.5 dB</string>
+    <string name="preset_chip_vocals">4 kHz  +3.0 dB</string>
     <string name="preset_toggle_desc">Toggle OnePlus Bullets Wireless Z2 and boAt BassHeads 122 ANC calibration preset</string>
 
     <string name="curve_title">10-Band Frequency Response</string>
@@ -28,13 +38,25 @@
 
     <string name="output_stage_title">Gain &amp; Output</string>
     <string name="preamp_label">Pre-Amp</string>
-    <string name="preamp_hint">−4.5 dB Dolby-safe headroom prevents clipping with Dolby Atmos + boAt drivers</string>
+    <string name="preamp_hint">−2.5 dB with Dolby ON prevents clipping; −1.0 dB with Dolby OFF gives fuller output</string>
     <string name="bass_boost_title">Bass Boost</string>
     <string name="bass_boost_subtitle">+4.0 dB sub-bass shelf below 125 Hz</string>
     <string name="bass_boost_toggle_desc">Toggle bass boost</string>
 
+    <string name="phase_check_title">Stereo L/R &amp; Phase Check</string>
+    <string name="phase_check_spec_badge">80 Hz • 3s • 48 kHz</string>
+    <string name="phase_left_button">Test Left (80 Hz)</string>
+    <string name="phase_left_playing">Playing Left (Stop)</string>
+    <string name="phase_right_button">Test Right (80 Hz)</string>
+    <string name="phase_right_playing">Playing Right (Stop)</string>
+    <string name="phase_in_phase_button">Test In-Phase Bass (80 Hz)</string>
+    <string name="phase_in_phase_playing">Playing In-Phase (80 Hz) — Tap to Stop</string>
+    <string name="phase_out_of_phase_button">Test Out-of-Phase Bass (80 Hz)</string>
+    <string name="phase_out_of_phase_playing">Playing Out-of-Phase (80 Hz) — Tap to Stop</string>
+    <string name="phase_check_diagnostic_label">If Out-of-Phase sounds louder and bassier than In-Phase, swap the + and – wires on your RIGHT earbud.</string>
+
     <string name="service_title">Engine &amp; Quick Controls</string>
-    <string name="service_running">Hybrid DSP (Session 0 + per-app) with 1.5s watchdog active</string>
+    <string name="service_running">Hybrid DSP (Session 0 + per-app) active in background</string>
     <string name="service_stopped">Background service stopped</string>
     <string name="service_action_start">Start</string>
     <string name="service_action_stop">Stop</string>
@@ -48,7 +70,8 @@
     <string name="dsp_badge_reclaiming">RECLAIMING</string>
     <string name="dsp_badge_bypassed">BYPASSED</string>
     <string name="dsp_badge_stopped">STOPPED</string>
-    <string name="dsp_watchdog_tag">• HYBRID + 1.5S WATCHDOG</string>
+    <string name="dsp_watchdog_active_tag">• DOLBY ON • 1.5S WATCHDOG</string>
+    <string name="dsp_watchdog_paused_tag">• DOLBY OFF • WATCHDOG PAUSED</string>
     <string name="dsp_status_icon_desc">Live DSP processing status</string>
 
     <string name="notif_channel_name">Equalizer Engine</string>
@@ -61,12 +84,12 @@
 
     <string name="quick_tile_label">Neckband EQ</string>
     <string name="quick_tile_subtitle_off">Off</string>
-    <string name="quick_tile_subtitle_z2">Z2 + boAt • −4.5 dB</string>
+    <string name="quick_tile_subtitle_z2">Z2 + boAt • Calibrated</string>
     <string name="quick_tile_subtitle_custom">Active</string>
 
     <string name="widget_description">1-tap toggle for Neckband EQ without opening the app</string>
     <string name="widget_status_off">Off • Tap to enable</string>
-    <string name="widget_status_z2">Z2 + boAt • −4.5 dB</string>
+    <string name="widget_status_z2">Z2 + boAt • Calibrated</string>
     <string name="widget_status_on">Hybrid DSP Active</string>
     <string name="widget_pill_on">ON</string>
     <string name="widget_pill_off">OFF</string>
