@@ -168,17 +168,13 @@ fun ConsoleHeaderStrip(
                 Text(
                     text = when (dspStatus) {
                         is DspEngineStatus.Active -> {
-                            val app = dspStatus.activeAppLabel?.uppercase(Locale.US)
-                            val countText = if (dspStatus.activeSessionCount == 1) {
-                                app ?: "1 SESSION"
-                            } else {
-                                "${app ?: "APP"} +${dspStatus.activeSessionCount - 1}"
-                            }
-                            "DOLBY-SAFE • $countText"
+                            val label = dspStatus.activeAppLabel?.uppercase(Locale.US)
+                            val scopeText = label ?: "${dspStatus.activeSessionCount} SESSIONS"
+                            "${dspStatus.engineName.uppercase(Locale.US)} • $scopeText"
                         }
-                        DspEngineStatus.Listening -> "DOLBY-SAFE • LISTENING FOR PLAYERS"
+                        DspEngineStatus.Listening -> "HYBRID DSP • INITIALIZING"
                         is DspEngineStatus.Fallback -> dspStatus.reason.uppercase(Locale.US)
-                        DspEngineStatus.Inactive -> "PER-APP DSP STANDBY"
+                        DspEngineStatus.Inactive -> "HYBRID DSP STANDBY"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = colorScheme.onSurfaceVariant,

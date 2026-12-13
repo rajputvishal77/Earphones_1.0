@@ -19,19 +19,35 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,10 +57,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -88,6 +109,7 @@ fun EqualizerConsoleRoute(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val dspStatusText by AudioService.dspStatusText.collectAsStateWithLifecycle()
 
     fun checkBatteryUnrestricted(): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -175,6 +197,7 @@ fun EqualizerConsoleRoute(
 
     EqualizerConsoleScreen(
         uiState = uiState,
+        dspStatusText = dspStatusText,
         needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !hasNotificationPermission,
         isBatteryUnrestricted = isBatteryUnrestricted,
@@ -228,6 +251,7 @@ fun EqualizerConsoleRoute(
 @Composable
 fun EqualizerConsoleScreen(
     uiState: EqUiState,
+    dspStatusText: String,
     needsNotificationPermission: Boolean,
     isBatteryUnrestricted: Boolean,
     canPinQuickTile: Boolean,
@@ -301,6 +325,14 @@ fun EqualizerConsoleScreen(
                     )
                 }
 
+                item(key = "live_dsp_status") {
+                    LiveDspStatusIndicatorCard(
+                        dspStatusText = dspStatusText,
+                        isServiceRunning = uiState.isServiceRunning,
+                        isMasterEnabled = uiState.settings.isMasterEnabled,
+                    )
+                }
+
                 item(key = "acoustic_hero") {
                     AcousticHeroCard(
                         settings = uiState.settings,
@@ -341,6 +373,112 @@ fun EqualizerConsoleScreen(
                         onRequestNotificationPermission = onRequestNotificationPermission,
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Live On-Screen DSP Status Indicator backed by [AudioService.dspStatusText] (`StateFlow<String>`).
+ * Displays active session count (Global Session 0 + dedicated app sessions) and live `hasControl()`
+ * state so users can verify the EQ is actively processing audio alongside Dolby Atmos.
+ */
+@Composable
+fun LiveDspStatusIndicatorCard(
+    dspStatusText: String,
+    isServiceRunning: Boolean,
+    isMasterEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val hasControl = dspStatusText.contains("hasControl: true", ignoreCase = true)
+    val isActivelyProcessing = isServiceRunning && isMasterEnabled && hasControl
+    val isReclaiming = isServiceRunning && isMasterEnabled && !hasControl
+
+    val accentColor by animateColorAsState(
+        targetValue = when {
+            isActivelyProcessing -> colorScheme.primary
+            isReclaiming -> colorScheme.tertiary
+            else -> colorScheme.onSurfaceVariant
+        },
+        label = "dsp_status_accent",
+    )
+
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isActivelyProcessing -> colorScheme.primaryContainer.copy(alpha = 0.42f)
+            isReclaiming -> colorScheme.tertiaryContainer.copy(alpha = 0.48f)
+            else -> colorScheme.surfaceContainerLow
+        },
+        label = "dsp_status_container",
+    )
+
+    val badgeLabel = when {
+        isActivelyProcessing -> stringResource(R.string.dsp_badge_live)
+        isReclaiming -> stringResource(R.string.dsp_badge_reclaiming)
+        !isServiceRunning -> stringResource(R.string.dsp_badge_stopped)
+        else -> stringResource(R.string.dsp_badge_bypassed)
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("dsp_status_indicator"),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(
+            width = 0.75.dp,
+            color = if (isActivelyProcessing || isReclaiming) {
+                accentColor.copy(alpha = 0.55f)
+            } else {
+                colorScheme.outlineVariant
+            },
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (isReclaiming) Icons.Filled.Warning else Icons.Filled.GraphicEq,
+                contentDescription = stringResource(R.string.dsp_status_icon_desc),
+                tint = accentColor,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(accentColor),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                    )
+                    Text(
+                        text = stringResource(R.string.dsp_watchdog_tag),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = dspStatusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

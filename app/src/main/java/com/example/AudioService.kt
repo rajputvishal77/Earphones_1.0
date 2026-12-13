@@ -10,16 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.AudioPlaybackConfiguration
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -31,19 +26,27 @@ import com.example.audio.EqRepository
 import com.example.audio.EqSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Manifest-registered receiver for [AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION] and
- * [AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION] broadcasts emitted by media players
- * (Spotify, YouTube, YouTube Music, Poweramp, local players, etc.).
+ * [AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION] emitted by media players
+ * (Spotify, Poweramp, local players, etc.).
  *
- * Forwards valid per-app audio session IDs (> 0) to [AudioService] so each player gets its own
- * [DynamicsProcessing] instance without touching global Session 0 (avoiding Dolby Atmos conflict).
+ * Forwards dedicated per-app session IDs (> 0) to [AudioService] while [AudioService] also
+ * maintains a Global Session 0 fallback + 1.5-second watchdog for players like YouTube, Chrome,
+ * and games that do not broadcast an audio session ID on non-root devices.
  */
 class AudioSessionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -52,7 +55,6 @@ class AudioSessionReceiver : BroadcastReceiver() {
             AudioEffect.EXTRA_AUDIO_SESSION,
             AudioEffect.ERROR_BAD_VALUE,
         )
-        // Strictly ignore global session 0 or invalid IDs to avoid Dolby Atmos conflict
         if (sessionId <= 0) return
 
         val packageName = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
@@ -85,28 +87,47 @@ class AudioSessionReceiver : BroadcastReceiver() {
 }
 
 /**
- * Dolby-Atmos-safe Foreground Service that attaches [DynamicsProcessing] exclusively to
- * individual media app audio sessions (never global Session 0).
+ * Hybrid Session + 1.5-Second Watchdog Foreground Service designed to work reliably on non-root
+ * Android devices (including OnePlus 9R with Dolby Atmos enabled):
  *
- * Architecture:
- * - Hooks into individual player sessions via [AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION]
- *   broadcasts and [AudioManager.registerAudioPlaybackCallback].
- * - Maintains a [ConcurrentHashMap] of per-session [DynamicsProcessing] instances created with
- *   priority [Int.MAX_VALUE] and cleanly releases each instance when its session closes.
- * - Default calibration for OnePlus Bullets Wireless Z2 -> 13mm boAt BassHeads 122 ANC drivers:
- *   -4.5 dB Dolby-safe Pre-Amp, exact 10-band curve (31 Hz to 16 kHz), and -1.0 dB Limiter.
+ * 1. Dedicated Per-App Sessions (`sessionId > 0`):
+ *    Listens for [AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION] and
+ *    [AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION] so players like Spotify receive
+ *    dedicated [DynamicsProcessing] instances stored in [activeDynamicsSessions].
+ * 2. Global Session 0 Fallback (`audioSessionId = 0`):
+ *    Always maintains a fallback `DynamicsProcessing(Int.MAX_VALUE, 0, config)` instance so
+ *    YouTube, Chrome, and games still get equalized when they do not broadcast a session ID.
+ * 3. 1.5-Second Watchdog Coroutine Loop:
+ *    Checks `enabled` and `hasControl()` every 1.5 seconds across both Global Session 0 and
+ *    active per-app sessions. If Dolby Atmos steals control (`hasControl() == false`) or disables
+ *    an effect, the watchdog automatically releases and re-creates the instance at
+ *    [Int.MAX_VALUE] priority to reclaim the audio pipeline.
+ * 4. Live Status Telemetry:
+ *    Exposes [dspStatusText] (`StateFlow<String>`) showing active session count and live
+ *    `hasControl()` status for on-screen verification.
+ *
+ * Default Calibration (OnePlus Bullets Wireless Z2 -> 13mm boAt BassHeads 122 ANC):
+ * - Pre-Amp: -4.5 dB Dolby-safe headroom
+ * - 10-Band EQ: 31Hz -4.0, 62Hz -5.5, 125Hz -4.0, 250Hz -1.5, 500Hz 0.0,
+ *               1kHz +1.5, 2kHz +3.0, 4kHz +3.5, 8kHz +1.0, 16kHz 0.0 dB
+ * - Limiter: Enabled at -1.0 dB threshold
  */
 class AudioService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val dspLock = Any()
 
-    private lateinit var audioManager: AudioManager
+    // Global Session 0 fallback DSP (covers YouTube, Chrome, games, system audio)
+    private var globalDynamics: DynamicsProcessing? = null
+    private var globalLegacyEqualizer: Equalizer? = null
 
-    // Per-app audio session maps (keys are strictly > 0; Session 0 is never used)
+    // Dedicated per-app session maps (keys are strictly > 0 from OPEN_AUDIO_EFFECT_CONTROL_SESSION)
     private val activeDynamicsSessions = ConcurrentHashMap<Int, DynamicsProcessing>()
     private val activeLegacySessions = ConcurrentHashMap<Int, Equalizer>()
     private val sessionPackages = ConcurrentHashMap<Int, String>()
+
+    private var watchdogJob: Job? = null
+    private val watchdogReclaimCount = AtomicInteger(0)
 
     private var lastAppliedSettings: EqSettings? = null
     private var lastNotificationKey: String? = null
@@ -119,7 +140,6 @@ class AudioService : Service() {
                 AudioEffect.EXTRA_AUDIO_SESSION,
                 AudioEffect.ERROR_BAD_VALUE,
             )
-            // Never attach to global session 0 (Dolby Atmos owns session 0 on OnePlus 9R)
             if (sessionId <= 0) return
 
             val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
@@ -127,36 +147,27 @@ class AudioService : Service() {
 
             when (action) {
                 AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
-                    attachToSession(sessionId, pkg)
+                    attachToAppSession(sessionId, pkg)
                 }
 
                 AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
-                    detachFromSession(sessionId)
+                    detachFromAppSession(sessionId)
                 }
             }
         }
-    }
-
-    private val playbackCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        object : AudioManager.AudioPlaybackCallback() {
-            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
-                handlePlaybackConfigsChanged(configs)
-            }
-        }
-    } else {
-        null
     }
 
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         EqRepository.acquireBluetoothMonitor(applicationContext)
         createNotificationChannel()
         EqRepository.updateServiceRunning(true)
 
-        registerAudioSessionHooks()
+        registerAudioSessionReceiver()
+        ensureGlobalFallbackSession(forceRecreate = false)
         publishDspStatus()
         observeStateUpdates()
+        startWatchdogLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -179,14 +190,17 @@ class AudioService : Service() {
             ACTION_ATTACH_SESSION -> {
                 val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, AudioEffect.ERROR_BAD_VALUE)
                 val pkg = intent.getStringExtra(EXTRA_SESSION_PACKAGE)
-                if (sessionId > 0) attachToSession(sessionId, pkg)
+                if (sessionId > 0) attachToAppSession(sessionId, pkg)
             }
 
             ACTION_DETACH_SESSION -> {
                 val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, AudioEffect.ERROR_BAD_VALUE)
-                if (sessionId > 0) detachFromSession(sessionId)
+                if (sessionId > 0) detachFromAppSession(sessionId)
             }
         }
+
+        // Ensure Global Session 0 fallback is always alive while service is running
+        ensureGlobalFallbackSession(forceRecreate = false)
 
         val currentSettings = EqRepository.settings.value
         val btStatus = EqRepository.bluetoothStatus.value
@@ -213,12 +227,8 @@ class AudioService : Service() {
             Log.e(TAG, "Unable to promote AudioService to foreground: ${e.message}", e)
         }
 
-        // Scan currently active playback configurations on start
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { handlePlaybackConfigsChanged(audioManager.activePlaybackConfigurations) }
-        }
-
         applySettingsToAllSessions(currentSettings, forceAll = lastAppliedSettings == null)
+        publishDspStatus()
 
         return START_STICKY
     }
@@ -226,16 +236,19 @@ class AudioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        unregisterAudioSessionHooks()
+        watchdogJob?.cancel()
+        watchdogJob = null
+        unregisterAudioSessionReceiver()
         releaseAllSessions()
         EqRepository.releaseBluetoothMonitor()
         EqRepository.updateServiceRunning(false)
         EqRepository.updateDspStatus(DspEngineStatus.Inactive)
+        _dspStatusText.value = STATUS_STOPPED
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private fun registerAudioSessionHooks() {
+    private fun registerAudioSessionReceiver() {
         val sessionFilter = IntentFilter().apply {
             addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
             addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
@@ -246,163 +259,252 @@ class AudioService : Service() {
             sessionFilter,
             ContextCompat.RECEIVER_EXPORTED,
         )
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            playbackCallback?.let { cb ->
-                audioManager.registerAudioPlaybackCallback(cb, mainHandler)
-            }
-        }
     }
 
-    private fun unregisterAudioSessionHooks() {
+    private fun unregisterAudioSessionReceiver() {
         runCatching { unregisterReceiver(sessionBroadcastReceiver) }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            playbackCallback?.let { cb ->
-                runCatching { audioManager.unregisterAudioPlaybackCallback(cb) }
+    }
+
+    /**
+     * 1.5-second watchdog coroutine loop:
+     * Monitors both Global Session 0 and every per-app session for `enabled` and `hasControl()`.
+     * If Dolby Atmos (or another system effect) steals control or disables the effect,
+     * automatically releases and re-creates the [DynamicsProcessing] instance at [Int.MAX_VALUE]
+     * priority to reclaim the audio pipeline.
+     */
+    private fun startWatchdogLoop() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                runWatchdogCheck()
             }
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
-    private fun handlePlaybackConfigsChanged(configs: List<AudioPlaybackConfiguration>) {
-        var hasActiveMediaPlayback = false
+    private fun runWatchdogCheck() {
+        val settings = EqRepository.settings.value
+        var reclaimedAny = false
 
-        for (config in configs) {
-            val usage = config.audioAttributes.usage
-            val isMediaUsage = usage == AudioAttributes.USAGE_MEDIA ||
-                usage == AudioAttributes.USAGE_GAME ||
-                usage == AudioAttributes.USAGE_UNKNOWN
-            if (!isMediaUsage) continue
+        synchronized(dspLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                // 1. Check Global Session 0 fallback
+                val globalDp = globalDynamics
+                val globalHealthy = if (globalDp == null) {
+                    false
+                } else {
+                    val hasControl = runCatching { globalDp.hasControl() }.getOrDefault(false)
+                    val isEnabled = runCatching { globalDp.enabled }.getOrDefault(false)
+                    hasControl && (!settings.isMasterEnabled || isEnabled)
+                }
 
-            hasActiveMediaPlayback = true
+                if (!globalHealthy) {
+                    Log.w(
+                        TAG,
+                        "Watchdog reclaiming Global Session 0 (dp=${globalDp != null}, " +
+                            "masterEnabled=${settings.isMasterEnabled})",
+                    )
+                    recreateGlobalSessionLocked(settings)
+                    reclaimedAny = true
+                }
 
-            // Inspect hidden session ID when accessible on OEM builds (safe reflection fallback;
-            // primary capture is ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
-            val discoveredSessionId = extractSessionIdCompat(config)
-            if (discoveredSessionId != null && discoveredSessionId > 0) {
-                attachToSession(discoveredSessionId, sessionPackages[discoveredSessionId])
+                // 2. Check dedicated per-app sessions (Spotify, etc.)
+                val sessionIds = activeDynamicsSessions.keys.toList()
+                for (sessionId in sessionIds) {
+                    val dp = activeDynamicsSessions[sessionId] ?: continue
+                    val hasControl = runCatching { dp.hasControl() }.getOrDefault(false)
+                    val isEnabled = runCatching { dp.enabled }.getOrDefault(false)
+                    val healthy = hasControl && (!settings.isMasterEnabled || isEnabled)
+
+                    if (!healthy) {
+                        Log.w(
+                            TAG,
+                            "Watchdog reclaiming per-app session $sessionId " +
+                                "(hasControl=$hasControl, enabled=$isEnabled)",
+                        )
+                        val recreated = recreateAppSessionLocked(sessionId, settings)
+                        if (recreated) {
+                            reclaimedAny = true
+                        }
+                    }
+                }
+            } else {
+                // Legacy API < 28 fallback watchdog
+                val eq = globalLegacyEqualizer
+                val healthy = eq != null &&
+                    runCatching { eq.hasControl() }.getOrDefault(false) &&
+                    (!settings.isMasterEnabled || runCatching { eq.enabled }.getOrDefault(false))
+                if (!healthy) {
+                    recreateGlobalSessionLocked(settings)
+                    reclaimedAny = true
+                }
             }
         }
 
-        // When playback becomes active on OnePlus 9R / OxygenOS, re-assert EQ parameters
-        // on all hooked app sessions so Dolby Atmos transitions never drop our tuning.
-        if (hasActiveMediaPlayback && EqRepository.settings.value.isMasterEnabled) {
-            applySettingsToAllSessions(EqRepository.settings.value, forceAll = true)
+        if (reclaimedAny) {
+            watchdogReclaimCount.incrementAndGet()
+        }
+
+        publishDspStatus()
+        val bt = EqRepository.bluetoothStatus.value
+        updateNotificationIfChanged(settings, bt.isConnected, bt.deviceName)
+    }
+
+    private fun ensureGlobalFallbackSession(forceRecreate: Boolean) {
+        val settings = EqRepository.settings.value
+        synchronized(dspLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (forceRecreate || globalDynamics == null) {
+                    recreateGlobalSessionLocked(settings)
+                }
+            } else {
+                if (forceRecreate || globalLegacyEqualizer == null) {
+                    recreateGlobalSessionLocked(settings)
+                }
+            }
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
-    private fun extractSessionIdCompat(config: AudioPlaybackConfiguration): Int? {
-        return runCatching {
-            val method = config.javaClass.getDeclaredMethod("getAudioSessionId")
-            method.isAccessible = true
-            (method.invoke(config) as? Int)?.takeIf { it > 0 }
-        }.getOrNull()
+    private fun recreateGlobalSessionLocked(settings: EqSettings) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            globalDynamics?.let { old ->
+                runCatching {
+                    old.enabled = false
+                    old.release()
+                }
+            }
+            globalDynamics = null
+
+            try {
+                val dp = createConfiguredDynamicsProcessing(GLOBAL_SESSION_ID)
+                globalDynamics = dp
+                applySettingsToDynamicsSession(
+                    dp = dp,
+                    settings = settings,
+                    previous = null,
+                    forceAll = true,
+                )
+                Log.i(
+                    TAG,
+                    "Global Session 0 DynamicsProcessing active (hasControl=${dp.hasControl()}, " +
+                        "enabled=${dp.enabled})",
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to create Global Session 0 DynamicsProcessing: ${e.message}", e)
+            }
+        } else {
+            globalLegacyEqualizer?.let { old ->
+                runCatching {
+                    old.enabled = false
+                    old.release()
+                }
+            }
+            globalLegacyEqualizer = null
+
+            try {
+                val eq = Equalizer(DSP_PRIORITY, GLOBAL_SESSION_ID)
+                globalLegacyEqualizer = eq
+                applySettingsToLegacySession(eq, settings)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to create Global Session 0 Equalizer: ${e.message}", e)
+            }
+        }
     }
 
-    private fun attachToSession(sessionId: Int, pkg: String?) {
-        // Hard guard: never touch global audio session 0
+    private fun attachToAppSession(sessionId: Int, pkg: String?) {
         if (sessionId <= 0) return
 
         if (!pkg.isNullOrBlank()) {
             sessionPackages[sessionId] = pkg
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val existing = activeDynamicsSessions[sessionId]
-            if (existing != null) {
-                applySettingsToDynamicsSession(
-                    dp = existing,
-                    settings = EqRepository.settings.value,
-                    previous = null,
-                    forceAll = true,
-                )
-                publishDspStatus()
-                return
-            }
+        val settings = EqRepository.settings.value
+        synchronized(dspLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val existing = activeDynamicsSessions[sessionId]
+                val existingHealthy = existing != null &&
+                    runCatching { existing.hasControl() }.getOrDefault(false)
 
-            try {
-                val config = DynamicsProcessing.Config.Builder(
-                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                    CHANNEL_COUNT,
-                    true,
-                    EqConstants.BASS_BOOST_PRE_EQ_CUTOFFS_HZ.size,
-                    false,
-                    0,
-                    true,
-                    EqConstants.EQ_BANDS.size,
-                    true,
-                ).build()
-
-                // Attach per-app DynamicsProcessing with Int.MAX_VALUE priority
-                val dp = DynamicsProcessing(DSP_PRIORITY, sessionId, config)
-
-                // Enable Limiter at -1.0 dB threshold so Dolby Atmos + EQ never clips 13mm boAt drivers
-                val limiter = DynamicsProcessing.Limiter(
-                    true,
-                    true,
-                    0,
-                    1.0f,
-                    60.0f,
-                    10.0f,
-                    EqConstants.LIMITER_THRESHOLD_DB,
-                    0.0f,
-                )
-                dp.setLimiterAllChannelsTo(limiter)
-
-                val replaced = activeDynamicsSessions.put(sessionId, dp)
-                replaced?.let { old ->
-                    runCatching {
-                        old.enabled = false
-                        old.release()
-                    }
+                if (existing != null && existingHealthy) {
+                    applySettingsToDynamicsSession(
+                        dp = existing,
+                        settings = settings,
+                        previous = null,
+                        forceAll = true,
+                    )
+                } else {
+                    recreateAppSessionLocked(sessionId, settings)
                 }
-
-                applySettingsToDynamicsSession(
-                    dp = dp,
-                    settings = EqRepository.settings.value,
-                    previous = null,
-                    forceAll = true,
-                )
-                Log.i(TAG, "Attached DynamicsProcessing to session $sessionId (${pkg ?: "unknown"})")
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to attach DynamicsProcessing to session $sessionId: ${e.message}")
-            }
-        } else {
-            if (!activeLegacySessions.containsKey(sessionId)) {
-                try {
-                    val eq = Equalizer(DSP_PRIORITY, sessionId)
-                    activeLegacySessions[sessionId] = eq
-                    applySettingsToLegacySession(eq, EqRepository.settings.value)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to attach legacy Equalizer to session $sessionId: ${e.message}")
+            } else {
+                if (!activeLegacySessions.containsKey(sessionId)) {
+                    try {
+                        val eq = Equalizer(DSP_PRIORITY, sessionId)
+                        activeLegacySessions[sessionId] = eq
+                        applySettingsToLegacySession(eq, settings)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to attach legacy Equalizer to session $sessionId: ${e.message}")
+                    }
                 }
             }
         }
 
         publishDspStatus()
         val bt = EqRepository.bluetoothStatus.value
-        updateNotificationIfChanged(EqRepository.settings.value, bt.isConnected, bt.deviceName)
+        updateNotificationIfChanged(settings, bt.isConnected, bt.deviceName)
     }
 
-    private fun detachFromSession(sessionId: Int) {
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun recreateAppSessionLocked(sessionId: Int, settings: EqSettings): Boolean {
+        activeDynamicsSessions.remove(sessionId)?.let { old ->
+            runCatching {
+                old.enabled = false
+                old.release()
+            }
+        }
+
+        return try {
+            val dp = createConfiguredDynamicsProcessing(sessionId)
+            activeDynamicsSessions[sessionId] = dp
+            applySettingsToDynamicsSession(
+                dp = dp,
+                settings = settings,
+                previous = null,
+                forceAll = true,
+            )
+            Log.i(
+                TAG,
+                "Attached DynamicsProcessing to app session $sessionId " +
+                    "(${sessionPackages[sessionId] ?: "unknown"}, hasControl=${dp.hasControl()})",
+            )
+            true
+        } catch (e: Exception) {
+            // If the media player silently closed the session, prune it cleanly
+            sessionPackages.remove(sessionId)
+            Log.w(TAG, "Pruned closed/unavailable app session $sessionId: ${e.message}")
+            false
+        }
+    }
+
+    private fun detachFromAppSession(sessionId: Int) {
         if (sessionId <= 0) return
 
-        sessionPackages.remove(sessionId)
+        synchronized(dspLock) {
+            sessionPackages.remove(sessionId)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            activeDynamicsSessions.remove(sessionId)?.let { dp ->
-                runCatching {
-                    dp.enabled = false
-                    dp.release()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                activeDynamicsSessions.remove(sessionId)?.let { dp ->
+                    runCatching {
+                        dp.enabled = false
+                        dp.release()
+                    }
+                    Log.i(TAG, "Released DynamicsProcessing for closed app session $sessionId")
                 }
-                Log.i(TAG, "Released DynamicsProcessing for closed session $sessionId")
-            }
-        } else {
-            activeLegacySessions.remove(sessionId)?.let { eq ->
-                runCatching {
-                    eq.enabled = false
-                    eq.release()
+            } else {
+                activeLegacySessions.remove(sessionId)?.let { eq ->
+                    runCatching {
+                        eq.enabled = false
+                        eq.release()
+                    }
                 }
             }
         }
@@ -413,26 +515,87 @@ class AudioService : Service() {
     }
 
     private fun releaseAllSessions() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            activeDynamicsSessions.keys.toList().forEach { id ->
-                activeDynamicsSessions.remove(id)?.let { dp ->
+        synchronized(dspLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                globalDynamics?.let { dp ->
                     runCatching {
                         dp.enabled = false
                         dp.release()
                     }
                 }
+                globalDynamics = null
+
+                activeDynamicsSessions.keys.toList().forEach { id ->
+                    activeDynamicsSessions.remove(id)?.let { dp ->
+                        runCatching {
+                            dp.enabled = false
+                            dp.release()
+                        }
+                    }
+                }
             }
-        }
-        activeLegacySessions.keys.toList().forEach { id ->
-            activeLegacySessions.remove(id)?.let { eq ->
+
+            globalLegacyEqualizer?.let { eq ->
                 runCatching {
                     eq.enabled = false
                     eq.release()
                 }
             }
+            globalLegacyEqualizer = null
+
+            activeLegacySessions.keys.toList().forEach { id ->
+                activeLegacySessions.remove(id)?.let { eq ->
+                    runCatching {
+                        eq.enabled = false
+                        eq.release()
+                    }
+                }
+            }
+
+            sessionPackages.clear()
+            lastAppliedSettings = null
         }
-        sessionPackages.clear()
-        lastAppliedSettings = null
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun createConfiguredDynamicsProcessing(sessionId: Int): DynamicsProcessing {
+        val config = DynamicsProcessing.Config.Builder(
+            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+            CHANNEL_COUNT,
+            true,
+            EqConstants.BASS_BOOST_PRE_EQ_CUTOFFS_HZ.size,
+            false,
+            0,
+            true,
+            EqConstants.EQ_BANDS.size,
+            true,
+        ).build()
+
+        // Create with Int.MAX_VALUE priority so our EQ wins over Dolby Atmos / OEM effects
+        val dp = DynamicsProcessing(DSP_PRIORITY, sessionId, config)
+
+        // Immediately reflect control-loss events in UI status; the 1.5s watchdog will reclaim
+        dp.setControlStatusListener { _, controlGranted ->
+            if (!controlGranted) {
+                Log.w(TAG, "Control lost on session $sessionId — watchdog will reclaim")
+            }
+            publishDspStatus()
+        }
+
+        // Enable Limiter stage at -1.0 dB threshold to protect 13mm boAt drivers from clipping
+        val limiter = DynamicsProcessing.Limiter(
+            true,
+            true,
+            0,
+            1.0f,
+            60.0f,
+            10.0f,
+            EqConstants.LIMITER_THRESHOLD_DB,
+            0.0f,
+        )
+        dp.setLimiterAllChannelsTo(limiter)
+
+        return dp
     }
 
     private fun observeStateUpdates() {
@@ -447,32 +610,68 @@ class AudioService : Service() {
                 lastBluetoothConnected = btStatus.isConnected
 
                 applySettingsToAllSessions(settings, forceAll = btJustConnected)
+                publishDspStatus()
                 updateNotificationIfChanged(settings, btStatus.isConnected, btStatus.deviceName)
             }
         }
     }
 
     private fun applySettingsToAllSessions(settings: EqSettings, forceAll: Boolean) {
-        val previous = lastAppliedSettings
-        if (!forceAll && previous == settings) return
+        synchronized(dspLock) {
+            val previous = lastAppliedSettings
+            if (!forceAll && previous == settings) return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val deadSessionIds = mutableListOf<Int>()
-            activeDynamicsSessions.forEach { (sessionId, dp) ->
-                val ok = applySettingsToDynamicsSession(dp, settings, previous, forceAll)
-                if (!ok) deadSessionIds.add(sessionId)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                // 1. Apply to Global Session 0 fallback
+                val globalDp = globalDynamics
+                if (globalDp == null) {
+                    recreateGlobalSessionLocked(settings)
+                } else {
+                    val ok = applySettingsToDynamicsSession(globalDp, settings, previous, forceAll)
+                    if (!ok) {
+                        recreateGlobalSessionLocked(settings)
+                    }
+                }
+
+                // 2. Apply to all dedicated per-app sessions
+                val deadSessionIds = mutableListOf<Int>()
+                activeDynamicsSessions.forEach { (sessionId, dp) ->
+                    val ok = applySettingsToDynamicsSession(dp, settings, previous, forceAll)
+                    if (!ok) deadSessionIds.add(sessionId)
+                }
+                deadSessionIds.forEach { id ->
+                    sessionPackages.remove(id)
+                    activeDynamicsSessions.remove(id)?.let { stale ->
+                        runCatching {
+                            stale.enabled = false
+                            stale.release()
+                        }
+                    }
+                }
+            } else {
+                val globalEq = globalLegacyEqualizer
+                if (globalEq == null || !applySettingsToLegacySession(globalEq, settings)) {
+                    recreateGlobalSessionLocked(settings)
+                }
+
+                val deadSessionIds = mutableListOf<Int>()
+                activeLegacySessions.forEach { (sessionId, eq) ->
+                    val ok = applySettingsToLegacySession(eq, settings)
+                    if (!ok) deadSessionIds.add(sessionId)
+                }
+                deadSessionIds.forEach { id ->
+                    sessionPackages.remove(id)
+                    activeLegacySessions.remove(id)?.let { stale ->
+                        runCatching {
+                            stale.enabled = false
+                            stale.release()
+                        }
+                    }
+                }
             }
-            deadSessionIds.forEach { detachFromSession(it) }
-        } else {
-            val deadSessionIds = mutableListOf<Int>()
-            activeLegacySessions.forEach { (sessionId, eq) ->
-                val ok = applySettingsToLegacySession(eq, settings)
-                if (!ok) deadSessionIds.add(sessionId)
-            }
-            deadSessionIds.forEach { detachFromSession(it) }
+
+            lastAppliedSettings = settings
         }
-
-        lastAppliedSettings = settings
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
@@ -531,7 +730,7 @@ class AudioService : Service() {
 
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Removing stale DynamicsProcessing session after error: ${e.message}")
+            Log.w(TAG, "Error applying settings to DynamicsProcessing session: ${e.message}")
             false
         }
     }
@@ -555,11 +754,62 @@ class AudioService : Service() {
         }
     }
 
-    private fun activeSessionCount(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            activeDynamicsSessions.size
-        } else {
-            activeLegacySessions.size
+    private data class DspHealthSnapshot(
+        val globalActive: Boolean,
+        val appSessionCount: Int,
+        val totalSessions: Int,
+        val hasControl: Boolean,
+        val anyEnabled: Boolean,
+        val activeAppLabel: String?,
+        val reclaims: Int,
+    )
+
+    private fun captureHealthSnapshot(): DspHealthSnapshot {
+        return synchronized(dspLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val globalDp = globalDynamics
+                val globalActive = globalDp != null
+                val globalControl = globalDp?.let { runCatching { it.hasControl() }.getOrDefault(false) } ?: false
+                val globalEnabled = globalDp?.let { runCatching { it.enabled }.getOrDefault(false) } ?: false
+
+                val appCount = activeDynamicsSessions.size
+                val appControl = activeDynamicsSessions.values.any { dp ->
+                    runCatching { dp.hasControl() }.getOrDefault(false)
+                }
+                val appEnabled = activeDynamicsSessions.values.any { dp ->
+                    runCatching { dp.enabled }.getOrDefault(false)
+                }
+
+                DspHealthSnapshot(
+                    globalActive = globalActive,
+                    appSessionCount = appCount,
+                    totalSessions = (if (globalActive) 1 else 0) + appCount,
+                    hasControl = globalControl || appControl,
+                    anyEnabled = globalEnabled || appEnabled,
+                    activeAppLabel = resolveActiveAppLabel(),
+                    reclaims = watchdogReclaimCount.get(),
+                )
+            } else {
+                val globalEq = globalLegacyEqualizer
+                val globalActive = globalEq != null
+                val globalControl = globalEq?.let { runCatching { it.hasControl() }.getOrDefault(false) } ?: false
+                val globalEnabled = globalEq?.let { runCatching { it.enabled }.getOrDefault(false) } ?: false
+                val appCount = activeLegacySessions.size
+
+                DspHealthSnapshot(
+                    globalActive = globalActive,
+                    appSessionCount = appCount,
+                    totalSessions = (if (globalActive) 1 else 0) + appCount,
+                    hasControl = globalControl || activeLegacySessions.values.any {
+                        runCatching { it.hasControl() }.getOrDefault(false)
+                    },
+                    anyEnabled = globalEnabled || activeLegacySessions.values.any {
+                        runCatching { it.enabled }.getOrDefault(false)
+                    },
+                    activeAppLabel = resolveActiveAppLabel(),
+                    reclaims = watchdogReclaimCount.get(),
+                )
+            }
         }
     }
 
@@ -574,13 +824,50 @@ class AudioService : Service() {
     }
 
     private fun publishDspStatus() {
-        val count = activeSessionCount()
-        if (count > 0) {
+        val settings = EqRepository.settings.value
+        val snap = captureHealthSnapshot()
+
+        val scopeSummary = buildString {
+            if (snap.globalActive && snap.appSessionCount > 0) {
+                val appLabel = snap.activeAppLabel ?: "${snap.appSessionCount} app"
+                append("Global 0 + ${snap.appSessionCount} app: $appLabel")
+            } else if (snap.globalActive) {
+                append("Global 0")
+            } else if (snap.appSessionCount > 0) {
+                append("${snap.appSessionCount} app")
+            } else {
+                append("None")
+            }
+        }
+
+        val statusLine = buildString {
+            when {
+                snap.totalSessions == 0 -> append("Init Failed")
+                !settings.isMasterEnabled -> append("Bypassed")
+                snap.hasControl && snap.anyEnabled -> append("Active")
+                !snap.hasControl -> append("Reclaiming (Dolby)")
+                else -> append("Enabling")
+            }
+            append(" • Sessions: ${snap.totalSessions} ($scopeSummary)")
+            append(" • hasControl: ${snap.hasControl}")
+            if (snap.reclaims > 0) {
+                append(" • Reclaims: ${snap.reclaims}")
+            }
+        }
+
+        _dspStatusText.value = statusLine
+
+        if (snap.totalSessions > 0) {
+            val label = when {
+                snap.activeAppLabel != null -> "Global 0 + ${snap.activeAppLabel}"
+                snap.globalActive -> "Global 0"
+                else -> null
+            }
             EqRepository.updateDspStatus(
                 DspEngineStatus.Active(
-                    engineName = "Dolby-Safe DSP",
-                    activeSessionCount = count,
-                    activeAppLabel = resolveActiveAppLabel(),
+                    engineName = if (snap.hasControl) "Hybrid DSP" else "Reclaiming DSP",
+                    activeSessionCount = snap.totalSessions,
+                    activeAppLabel = label,
                 ),
             )
         } else {
@@ -609,9 +896,10 @@ class AudioService : Service() {
         btConnected: Boolean,
         btDeviceName: String?,
     ): String {
-        val count = activeSessionCount()
-        val app = resolveActiveAppLabel().orEmpty()
-        return "${settings.isMasterEnabled}|${settings.z2BoatPresetEnabled}|$count|$app|$btConnected|${btDeviceName.orEmpty()}"
+        val snap = captureHealthSnapshot()
+        return "${settings.isMasterEnabled}|${settings.z2BoatPresetEnabled}|" +
+            "${snap.totalSessions}|${snap.hasControl}|${snap.activeAppLabel.orEmpty()}|" +
+            "$btConnected|${btDeviceName.orEmpty()}"
     }
 
     private fun updateNotificationIfChanged(
@@ -657,18 +945,17 @@ class AudioService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val sessionCount = activeSessionCount()
-        val activeApp = resolveActiveAppLabel()
+        val snap = captureHealthSnapshot()
 
         val statusSummary = buildString {
             if (!settings.isMasterEnabled) {
                 append("Bypassed")
-            } else if (sessionCount > 0) {
-                append(activeApp ?: "$sessionCount active player")
-                if (sessionCount > 1) append(" (+${sessionCount - 1})")
-                append(" • Dolby-Safe")
             } else {
-                append("Listening for players • Dolby-Safe")
+                append("Sessions: ${snap.totalSessions}")
+                if (snap.activeAppLabel != null) {
+                    append(" (${snap.activeAppLabel})")
+                }
+                append(" • Control: ${if (snap.hasControl) "OK" else "Reclaiming"}")
             }
             if (settings.isMasterEnabled && settings.z2BoatPresetEnabled) {
                 append(" • Z2+boAt")
@@ -705,6 +992,13 @@ class AudioService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val DSP_PRIORITY = Int.MAX_VALUE
         private const val CHANNEL_COUNT = 2
+        private const val GLOBAL_SESSION_ID = 0
+        private const val WATCHDOG_INTERVAL_MS = 1_500L
+
+        private const val STATUS_STOPPED = "DSP Stopped • Sessions: 0 • hasControl: false"
+
+        private val _dspStatusText = MutableStateFlow(STATUS_STOPPED)
+        val dspStatusText: StateFlow<String> = _dspStatusText.asStateFlow()
 
         const val ACTION_START_SERVICE = "com.example.action.START_EQ_SERVICE"
         const val ACTION_STOP_SERVICE = "com.example.action.STOP_EQ_SERVICE"

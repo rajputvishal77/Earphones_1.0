@@ -34,7 +34,7 @@
     <string name="bass_boost_toggle_desc">Toggle bass boost</string>
 
     <string name="service_title">Engine &amp; Quick Controls</string>
-    <string name="service_running">Dolby-safe per-app DSP active in background</string>
+    <string name="service_running">Hybrid DSP (Session 0 + per-app) with 1.5s watchdog active</string>
     <string name="service_stopped">Background service stopped</string>
     <string name="service_action_start">Start</string>
     <string name="service_action_stop">Stop</string>
@@ -43,6 +43,13 @@
     <string name="battery_unrestricted_ok">Battery Unrestricted</string>
     <string name="battery_restricted_hint">Battery Optimized • Fix for OxygenOS</string>
     <string name="battery_fix_button">Fix Battery</string>
+
+    <string name="dsp_badge_live">DSP ACTIVE</string>
+    <string name="dsp_badge_reclaiming">RECLAIMING</string>
+    <string name="dsp_badge_bypassed">BYPASSED</string>
+    <string name="dsp_badge_stopped">STOPPED</string>
+    <string name="dsp_watchdog_tag">• HYBRID + 1.5S WATCHDOG</string>
+    <string name="dsp_status_icon_desc">Live DSP processing status</string>
 
     <string name="notif_channel_name">Equalizer Engine</string>
     <string name="notif_channel_desc">Keeps global DynamicsProcessing equalizer active in the background</string>
@@ -60,7 +67,7 @@
     <string name="widget_description">1-tap toggle for Neckband EQ without opening the app</string>
     <string name="widget_status_off">Off • Tap to enable</string>
     <string name="widget_status_z2">Z2 + boAt • −4.5 dB</string>
-    <string name="widget_status_on">Dolby-Safe Active</string>
+    <string name="widget_status_on">Hybrid DSP Active</string>
     <string name="widget_pill_on">ON</string>
     <string name="widget_pill_off">OFF</string>
 </resources>
